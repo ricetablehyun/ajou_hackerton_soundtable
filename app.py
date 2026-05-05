@@ -1,551 +1,1593 @@
-"""
-🍽️ 소리식탁 (Sound Table)
-시각장애인과 고령층을 위한 음성 기반 배달 주문 서비스
-ASCII-THON 2026
-"""
-
+import os
+import re
+import json
 import streamlit as st
-from gtts import gTTS
-import base64
-import io
+import streamlit.components.v1 as components
 
-# ===== 페이지 설정 =====
+try:
+    from openai import OpenAI
+except Exception:
+    OpenAI = None
+
+
+# =========================================================
+# 페이지 설정
+# =========================================================
 st.set_page_config(
     page_title="소리식탁",
-    page_icon="🍽️",
-    layout="centered"
+    page_icon="🎤",
+    layout="centered",
+    initial_sidebar_state="collapsed",
 )
 
-# ===== 스타일 설정 (큰 글씨, 큰 버튼) =====
-st.markdown("""
-<style>
-    /* 전체 폰트 크기 키우기 */
-    html, body, [class*="css"] {
-        font-size: 20px;
-    }
-    
-    /* 버튼 크게 */
-    .stButton > button {
-        font-size: 24px !important;
-        padding: 20px 40px !important;
-        border-radius: 15px !important;
-        margin: 10px 5px !important;
-        min-height: 70px !important;
-    }
-    
-    /* 메인 버튼 (주황색) */
-    .stButton > button[kind="primary"] {
-        background-color: #FF6B35 !important;
-        color: white !important;
-    }
-    
-    /* 제목 크게 */
-    h1 {
-        font-size: 42px !important;
-        text-align: center;
-    }
-    
-    h2 {
-        font-size: 32px !important;
-    }
-    
-    h3 {
-        font-size: 28px !important;
-    }
-    
-    /* AI 메시지 스타일 */
-    .ai-message {
-        background-color: #FFF3E0;
-        padding: 25px;
-        border-radius: 20px;
-        font-size: 24px;
-        line-height: 1.8;
-        margin: 20px 0;
-        border-left: 5px solid #FF6B35;
-    }
-    
-    /* 주문서 스타일 */
-    .order-card {
-        background-color: #FFFDE7;
-        padding: 30px;
-        border-radius: 20px;
-        font-size: 22px;
-        line-height: 2;
-        border: 3px solid #FF6B35;
-        margin: 20px 0;
-    }
-    
-    /* 완료 카드 스타일 */
-    .complete-card {
-        background-color: #E8F5E9;
-        padding: 30px;
-        border-radius: 20px;
-        font-size: 22px;
-        line-height: 2;
-        border: 3px solid #4CAF50;
-        margin: 20px 0;
-        text-align: center;
-    }
-    
-    /* 입력창 크게 */
-    .stTextInput > div > div > input {
-        font-size: 22px !important;
-        padding: 15px !important;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ===== 메뉴 데이터 (하드코딩) =====
-MENU_DATA = {
-    "치킨": {
-        "종류": ["후라이드", "양념", "간장"],
-        "브랜드": {
-            "BBQ": {"황금올리브": 18000, "자메이카통다리": 19000},
-            "교촌": {"오리지날": 17000, "허니콤보": 18000},
-            "BHC": {"뿌링클": 18000, "맛초킹": 19000}
-        }
-    },
-    "피자": {
-        "종류": ["페퍼로니", "치즈", "불고기"],
-        "브랜드": {
-            "도미노": {"페퍼로니피자": 22000, "치즈피자": 19000},
-            "피자헛": {"페퍼로니러버": 23000, "치즈러버": 20000},
-            "파파존스": {"페퍼로니클래식": 21000, "치즈클래식": 18000}
-        }
-    },
-    "중식": {
-        "종류": ["짜장면", "짬뽕", "탕수육"],
-        "브랜드": {
-            "홍콩반점": {"짜장면": 7000, "짬뽕": 8000, "탕수육": 15000},
-            "이차돌짬뽕": {"짜장면": 7500, "짬뽕": 8500, "탕수육": 16000},
-            "미정국수": {"짜장면": 6500, "짬뽕": 7500, "탕수육": 14000}
-        }
-    }
+# =========================================================
+# 데이터 (데모)
+# =========================================================
+MENU_DB = {
+    "치킨": {"후라이드": 17000, "양념": 18000, "간장": 18000},
+    "피자": {"콤비네이션": 20000, "불고기": 22000, "페퍼로니": 21000},
+    "중식": {"짜장면": 7000, "짬뽕": 8000, "탕수육": 15000},
 }
 
-# 추가 옵션
-OPTIONS = {
-    "음료": {"콜라 1.25L": 2000, "사이다 1.25L": 2000, "없음": 0}
+BRANDS = {
+    "치킨": ["BBQ", "교촌", "BHC"],
+    "피자": ["도미노", "피자헛", "파파존스"],
+    "중식": ["홍콩반점", "아주반점", "동네중국집"],
 }
 
-# 사용자 정보 (미리 저장된 정보)
-USER_INFO = {
-    "name": "김순자",
-    "address": "서울 마포구 성산동 101-202",
-    "address_alias": "우리 집",
-    "address_masked": "서울 마포구 성산동 ***"
+ALIASES = {
+    # 카테고리
+    "치킨": ["치킨", "닭", "통닭", "치킨먹", "닭고기"],
+    "피자": ["피자", "피짜"],
+    "중식": ["중식", "중국", "짜장", "짬뽕", "탕수육", "중국집"],
+    # 메뉴
+    "후라이드": ["후라이드", "후라이", "프라이드", "푸라이드", "프라이", "순살"],
+    "양념": ["양념", "양녕", "빨간", "레드"],
+    "간장": ["간장", "깐장"],
+    "콤비네이션": ["콤비네이션", "콤비"],
+    "불고기": ["불고기"],
+    "페퍼로니": ["페퍼로니", "페페로니"],
+    "짜장면": ["짜장면", "자장면", "짜장", "자장"],
+    "짬뽕": ["짬뽕", "짬봉", "잠뽕"],
+    "탕수육": ["탕수육", "탕슉", "탕수"],
+    # 브랜드
+    "BBQ": ["bbq", "비비큐", "바베큐", "바비큐", "비비규"],
+    "교촌": ["교촌", "고촌", "굣촌"],
+    "BHC": ["bhc", "비에이치씨", "비에치씨", "비에이치시"],
+    "도미노": ["도미노"],
+    "피자헛": ["피자헛", "피자헛트"],
+    "파파존스": ["파파존스", "파파존"],
+    "홍콩반점": ["홍콩반점", "홍콩"],
+    "아주반점": ["아주반점", "아주"],
+    "동네중국집": ["동네중국집", "동네", "근처중국집", "아무데나중국집"],
 }
 
-# ===== TTS 함수 =====
-def text_to_speech(text):
-    """텍스트를 음성으로 변환하여 자동 재생"""
+# =========================================================
+# 예/아니오/명령 단어
+# - "네"는 인식이 약할 수 있어서 문구는 "맞아요/아니요" 중심으로
+# - 실제 파싱은 "네네", "맞아요", "응", "오케이" 등 폭넓게 수용
+# =========================================================
+YES_WORDS = [
+    "맞아", "맞아요", "맞습니다", "정확", "그렇", "그래", "응", "예", "넵", "넹",
+    "ㅇㅇ", "오케이", "좋아", "좋아요", "됐다", "되네", "가자", "진행", "해"
+]
+YES_REPEAT = [
+    "네네", "넵넵", "예예", "응응", "그래그래", "맞아요", "맞습니다", "오케이", "좋아요",
+    "네네네", "네네네네", "응응응"
+]
+NO_WORDS = ["아니", "아니요", "아니오", "틀려", "아녀", "아냐", "노", "싫어", "됐어", "필요없", "그만"]
+CONFIRM_WORDS = ["주문", "결제", "확정", "진행", "할게", "할래", "해줘", "주문해", "가자"]
+CANCEL_WORDS = ["취소", "안할래", "안 할래", "그만", "안해", "중단"]
+
+RESET_WORDS = ["처음", "처음부터", "리셋", "다시시작"]
+REPEAT_WORDS = ["다시", "한번더", "한 번 더", "다시말해", "다시 말해"]
+
+ADD_MORE_WORDS = ["추가", "더", "더담아", "더 담아", "또", "하나더", "하나 더", "계속"]
+CHECKOUT_WORDS = ["결제", "주문", "마무리", "끝", "이대로", "이걸로", "완료"]
+
+
+# =========================================================
+# 유틸
+# =========================================================
+def normalize(text: str) -> str:
+    if text is None:
+        return ""
+    t = text.strip().lower()
+    t = re.sub(r"\s+", "", t)
+    t = re.sub(r"[^\w가-힣]", "", t)
+    return t
+
+def format_price(price: int) -> str:
+    if price >= 10000:
+        man = price // 10000
+        rest = price % 10000
+        if rest == 0:
+            return f"{man}만 원"
+        if rest >= 1000:
+            chun = rest // 1000
+            return f"{man}만 {chun}천 원"
+        return f"{man}만 {rest}원"
+    if price >= 1000:
+        chun = price // 1000
+        rest = price % 1000
+        if rest == 0:
+            return f"{chun}천 원"
+        return f"{chun}천 {rest}원"
+    return f"{price}원"
+
+def stage_label(step: str) -> str:
+    mapping = {
+        "ASK_ADDRESS": "주소 받기",
+        "CONFIRM_ADDRESS": "주소 확인",
+        "ASK_CATEGORY": "음식 종류 고르기",
+        "CONFIRM_CATEGORY": "음식 종류 확인",
+        "ASK_BRAND": "가게 고르기",
+        "CONFIRM_BRAND": "가게 확인",
+        "ASK_TYPE": "메뉴 고르기",
+        "CONFIRM_TYPE": "메뉴 확인",
+        "ASK_QUANTITY": "수량 고르기",
+        "CONFIRM_QUANTITY": "수량 확인",
+        "ASK_OPTION": "옵션 고르기",
+        "CONFIRM_OPTION": "옵션 확인",
+        "ITEM_ADDED": "장바구니",
+        "FINAL_CONFIRM_CART": "최종 주문 확인",
+        "DONE": "완료",
+    }
+    return mapping.get(step, "진행 중")
+
+def safe_join(items, sep=", "):
+    s = ""
+    i = 0
+    while i < len(items):
+        s += items[i]
+        if i != len(items) - 1:
+            s += sep
+        i += 1
+    return s
+
+
+# =========================================================
+# 숫자(수량) 파싱 강화: "열두 개", "스물한개" 등 (1~50)
+# =========================================================
+def parse_korean_number(token: str):
+    t = normalize(token)
+
+    # '개/마리/판/인분' 제거
+    t = re.sub(r"(개|마리|판|인분)$", "", t)
+
+    # 바로 숫자
+    m = re.search(r"\d+", token or "")
+    if m:
+        try:
+            v = int(m.group())
+            if 1 <= v <= 50:
+                return v
+        except Exception:
+            return None
+
+    # 단위 매핑
+    ones = {
+        "한": 1, "하나": 1, "일": 1,
+        "두": 2, "둘": 2, "이": 2,
+        "세": 3, "셋": 3, "삼": 3,
+        "네": 4, "넷": 4, "사": 4,
+        "다섯": 5, "오": 5,
+        "여섯": 6, "육": 6,
+        "일곱": 7, "칠": 7,
+        "여덟": 8, "팔": 8,
+        "아홉": 9, "구": 9,
+    }
+    tens = {
+        "열": 10, "십": 10,
+        "스물": 20, "이십": 20,
+        "서른": 30, "삼십": 30,
+        "마흔": 40, "사십": 40,
+        "쉰": 50, "오십": 50,
+    }
+
+    # 정확히 일치
+    if t in tens:
+        return tens[t]
+    if t in ones:
+        return ones[t]
+
+    # 결합형: "열두", "스물한", "서른셋" 등
+    # 먼저 tens 접두어 찾기
+    ten_val = None
+    ten_key = None
+    k = list(tens.keys())
+    i = 0
+    while i < len(k):
+        key = k[i]
+        if t.startswith(key):
+            ten_val = tens[key]
+            ten_key = key
+            break
+        i += 1
+
+    if ten_val is not None:
+        rest = t[len(ten_key):]
+        if rest == "":
+            return ten_val
+        # rest가 ones에 매칭되는지
+        # "한" vs "하나" 등 처리 위해 긴 키부터 검사
+        one_keys = list(ones.keys())
+        # 길이 내림차순 정렬 대신 수동: 긴 것 먼저
+        order = ["하나", "다섯", "여섯", "일곱", "여덟", "아홉", "둘", "셋", "넷", "한", "두", "세", "네", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
+        j = 0
+        while j < len(order):
+            ok = order[j]
+            if rest == ok:
+                v = ten_val + ones[ok]
+                if 1 <= v <= 50:
+                    return v
+            j += 1
+
+    return None
+
+def parse_quantity(text: str):
+    if not text:
+        return None
+
+    t = (text or "").strip()
+
+    # 대표 패턴: "...개/마리/판/인분"
+    m = re.search(r"([0-9]+)\s*(개|마리|판|인분)", t)
+    if m:
+        try:
+            v = int(m.group(1))
+            if 1 <= v <= 50:
+                return v
+        except Exception:
+            pass
+
+    m2 = re.search(r"([가-힣]+)\s*(개|마리|판|인분)", t)
+    if m2:
+        v = parse_korean_number(m2.group(0))
+        if v is not None:
+            return v
+
+    # 그냥 숫자만: "13"
+    m3 = re.search(r"\d+", t)
+    if m3:
+        try:
+            v = int(m3.group())
+            if 1 <= v <= 50:
+                return v
+        except Exception:
+            return None
+
+    # 한글 숫자만: "열두", "셋"
+    v2 = parse_korean_number(t)
+    if v2 is not None:
+        return v2
+
+    return None
+
+
+# =========================================================
+# yes/no / intent 파서
+# =========================================================
+def parse_global_command(text: str):
+    t = normalize(text)
+    i = 0
+    while i < len(RESET_WORDS):
+        if normalize(RESET_WORDS[i]) in t:
+            return "reset"
+        i += 1
+    j = 0
+    while j < len(REPEAT_WORDS):
+        if normalize(REPEAT_WORDS[j]) in t:
+            return "repeat"
+        j += 1
+    return None
+
+def parse_yes_no(text: str):
+    t_raw = (text or "").strip()
+    t = normalize(t_raw)
+
+    # 반복형 즉답
+    i = 0
+    while i < len(YES_REPEAT):
+        w = YES_REPEAT[i]
+        if normalize(w) == t:
+            return "yes"
+        i += 1
+
+    # no 우선
+    i = 0
+    while i < len(NO_WORDS):
+        w = NO_WORDS[i]
+        if normalize(w) in t:
+            return "no"
+        i += 1
+
+    # yes
+    # (주의) "네"는 "네 개"랑 충돌할 수 있으나,
+    # 여기서는 '수량 단계'에서만 quantity parser를 먼저 타게 해서 충돌 낮춤
+    # 또한 normalize에서 구두점 제거됨
+    i = 0
+    while i < len(YES_WORDS):
+        w = YES_WORDS[i]
+        if normalize(w) in t:
+            return "yes"
+        i += 1
+
+    # "네" 단독은 아주 짧아서 STT가 씹을 수 있음 (그래도 텍스트 입력에선 잘 됨)
+    if t == "네":
+        return "yes"
+
+    return None
+
+def parse_confirm_cancel(text: str):
+    t = normalize(text)
+
+    i = 0
+    while i < len(CANCEL_WORDS):
+        w = CANCEL_WORDS[i]
+        if normalize(w) in t:
+            return "cancel"
+        i += 1
+
+    i = 0
+    while i < len(CONFIRM_WORDS):
+        w = CONFIRM_WORDS[i]
+        if normalize(w) in t:
+            return "confirm"
+        i += 1
+
+    # yes/no도 주문/취소로 해석
+    yn = parse_yes_no(text)
+    if yn == "yes":
+        return "confirm"
+    if yn == "no":
+        return "cancel"
+
+    return None
+
+def parse_add_or_checkout(text: str):
+    t = normalize(text)
+
+    i = 0
+    while i < len(ADD_MORE_WORDS):
+        if normalize(ADD_MORE_WORDS[i]) in t:
+            return "add"
+        i += 1
+
+    j = 0
+    while j < len(CHECKOUT_WORDS):
+        if normalize(CHECKOUT_WORDS[j]) in t:
+            return "checkout"
+        j += 1
+
+    cc = parse_confirm_cancel(text)
+    if cc == "confirm":
+        return "checkout"
+    if cc == "cancel":
+        return "add"
+
+    return None
+
+
+# =========================================================
+# 카테고리/브랜드/메뉴 파서
+# =========================================================
+def parse_category(text: str):
+    t = normalize(text)
+    keys = ["치킨", "피자", "중식"]
+    i = 0
+    while i < len(keys):
+        key = keys[i]
+        aliases = ALIASES.get(key, [key])
+        j = 0
+        while j < len(aliases):
+            if normalize(aliases[j]) in t:
+                return key
+            j += 1
+        i += 1
+    return None
+
+def parse_brand(text: str, category: str):
+    t = normalize(text)
+
+    if ("아무" in t) or ("상관" in t) or ("알아서" in t):
+        return "random"
+
+    if category is None:
+        return None
+    if category not in BRANDS:
+        return None
+
+    brand_list = BRANDS[category]
+    i = 0
+    while i < len(brand_list):
+        brand = brand_list[i]
+        aliases = ALIASES.get(brand, [brand])
+        j = 0
+        while j < len(aliases):
+            if normalize(aliases[j]) in t:
+                return brand
+            j += 1
+        i += 1
+    return None
+
+def parse_menu_type(text: str, category: str):
+    t = normalize(text)
+    if category is None:
+        return None
+    if category not in MENU_DB:
+        return None
+    menu_keys = list(MENU_DB[category].keys())
+    i = 0
+    while i < len(menu_keys):
+        menu_type = menu_keys[i]
+        aliases = ALIASES.get(menu_type, [menu_type])
+        j = 0
+        while j < len(aliases):
+            if normalize(aliases[j]) in t:
+                return menu_type
+            j += 1
+        i += 1
+    return None
+
+
+# =========================================================
+# (선택) OpenAI LLM fallback - 실패 시에만 사용
+# - 키는 secrets/env에서만 읽음 (코드에 직접 넣지 않음)
+# =========================================================
+def get_openai_client():
+    if OpenAI is None:
+        return None
+
+    key = None
     try:
-        tts = gTTS(text=text, lang='ko')
-        audio_bytes = io.BytesIO()
-        tts.write_to_fp(audio_bytes)
-        audio_bytes.seek(0)
-        audio_base64 = base64.b64encode(audio_bytes.read()).decode()
-        
-        # 자동 재생 HTML
-        audio_html = f"""
-        <audio autoplay>
-            <source src="data:audio/mp3;base64,{audio_base64}" type="audio/mp3">
-        </audio>
+        if "OPENAI_API_KEY" in st.secrets:
+            key = st.secrets.get("OPENAI_API_KEY")
+    except Exception:
+        key = None
+
+    if not key:
+        key = os.getenv("OPENAI_API_KEY")
+
+    if not key:
+        return None
+
+    try:
+        return OpenAI(api_key=key)
+    except Exception:
+        return None
+
+def get_openai_model():
+    model = None
+    try:
+        if "OPENAI_MODEL" in st.secrets:
+            model = st.secrets.get("OPENAI_MODEL")
+    except Exception:
+        model = None
+
+    if not model:
+        model = os.getenv("OPENAI_MODEL")
+    if not model:
+        model = "gpt-4o-mini"
+    return model
+
+def llm_pick_from_options(user_text: str, kind: str, options: list):
+    client = get_openai_client()
+    if client is None:
+        return None
+    if options is None:
+        return None
+
+    text = (user_text or "").strip()
+    if not text:
+        return None
+
+    # 옵션 문자열 만들기 (컴프리헨션 금지)
+    opt_lines = ""
+    i = 0
+    while i < len(options):
+        opt_lines += f"- {options[i]}\n"
+        i += 1
+
+    system_msg = (
+        "You are a strict classifier for a Korean voice ordering app. "
+        "Return ONLY JSON. No extra text."
+    )
+    user_msg = (
+        f"User said: {text}\n\n"
+        f"Task: choose the best match for kind='{kind}' from the options.\n"
+        "If none fits, return null.\n\n"
+        f"Options:\n{opt_lines}\n\n"
+        'Return JSON exactly like: {"selected": "ONE_OF_OPTIONS_OR_NULL"}'
+    )
+
+    model = get_openai_model()
+
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            temperature=0,
+        )
+        content = resp.choices[0].message.content
+        data = json.loads(content)
+        selected = data.get("selected", None)
+        if selected is None:
+            return None
+
+        j = 0
+        while j < len(options):
+            if options[j] == selected:
+                return selected
+            j += 1
+        return None
+    except Exception:
+        return None
+
+
+def resolve_category(user_text: str):
+    v = parse_category(user_text)
+    if v:
+        return v
+    return llm_pick_from_options(user_text, "category", ["치킨", "피자", "중식"])
+
+def resolve_brand(user_text: str, category: str):
+    v = parse_brand(user_text, category)
+    if v:
+        return v
+    if category is None:
+        return None
+    return llm_pick_from_options(user_text, "brand", BRANDS.get(category, []))
+
+def resolve_type(user_text: str, category: str):
+    v = parse_menu_type(user_text, category)
+    if v:
+        return v
+    if category is None:
+        return None
+    return llm_pick_from_options(user_text, "menu_type", list(MENU_DB.get(category, {}).keys()))
+
+def resolve_yesno(user_text: str):
+    v = parse_yes_no(user_text)
+    if v:
+        return v
+    picked = llm_pick_from_options(user_text, "yes_no", ["yes", "no"])
+    if picked == "yes":
+        return "yes"
+    if picked == "no":
+        return "no"
+    return None
+
+def resolve_confirm_cancel(user_text: str):
+    v = parse_confirm_cancel(user_text)
+    if v:
+        return v
+    picked = llm_pick_from_options(user_text, "confirm_cancel", ["confirm", "cancel"])
+    if picked == "confirm":
+        return "confirm"
+    if picked == "cancel":
+        return "cancel"
+    return None
+
+
+# =========================================================
+# 주소 처리: 나눠 말해도 OK (버퍼 누적)
+# - "인천" 같이 짧으면 더 자세히 요청
+# =========================================================
+def looks_like_complete_address(addr: str) -> bool:
+    if not addr:
+        return False
+    a = addr.strip()
+    # 너무 짧으면 미완
+    if len(a) < 4:
+        return False
+
+    # 한국 주소 단서 (대략)
+    has_area = ("구" in a) or ("군" in a) or ("시" in a)
+    has_detail = ("동" in a) or ("로" in a) or ("길" in a) or ("번길" in a)
+    # "인천 미추홀구"도 가능하게 (detail 없으면 한 번 더 유도)
+    if has_area and has_detail:
+        return True
+    return False
+
+def append_address_buffer(new_text: str):
+    if "addr_buffer" not in st.session_state.slots:
+        st.session_state.slots["addr_buffer"] = ""
+
+    buf = st.session_state.slots["addr_buffer"]
+    nt = (new_text or "").strip()
+    if not nt:
+        return buf
+
+    # 중복 방지: 같은 말 반복이면 그대로
+    if normalize(nt) == normalize(buf):
+        return buf
+
+    if buf == "":
+        buf = nt
+    else:
+        buf = buf.strip() + " " + nt.strip()
+
+    st.session_state.slots["addr_buffer"] = buf
+    return buf
+
+
+# =========================================================
+# 장바구니 유틸
+# =========================================================
+def cart_total(cart):
+    total = 0
+    i = 0
+    while i < len(cart):
+        item = cart[i]
+        try:
+            total += int(item.get("item_total", 0))
+        except Exception:
+            pass
+        i += 1
+    return total
+
+def cart_summary_text(cart):
+    # 음성용 요약 (너무 길면 부담)
+    # 예: "BBQ 후라이드 2개, 도미노 불고기 1개"
+    parts = ""
+    i = 0
+    while i < len(cart):
+        it = cart[i]
+        brand = it.get("brand", "")
+        mtype = it.get("type", "")
+        qty = it.get("qty", 1)
+        seg = f"{brand} {mtype} {qty}개"
+        if parts == "":
+            parts = seg
+        else:
+            parts = parts + ", " + seg
+        i += 1
+    return parts
+
+
+# =========================================================
+# 대화 로직
+# =========================================================
+def hard_reset_state():
+    st.session_state.started = False
+    st.session_state.messages = []
+    st.session_state.step = "ASK_ADDRESS"
+    st.session_state.slots = {}
+    st.session_state.cart = []
+    st.session_state.pending_tts = None
+    st.session_state.component_key = 0
+    st.session_state._last_speech = ""
+    st.session_state.last_ai = ""
+    st.session_state.last_prompt = ""
+
+def say_and_store(text: str):
+    st.session_state.pending_tts = text
+    st.session_state.last_ai = text
+
+def fallback_no_speech_reply():
+    # 마지막 질문을 다시 덧붙여 줘서 사용자가 길을 잃지 않게
+    lp = st.session_state.last_prompt if "last_prompt" in st.session_state else ""
+    base = (
+        "죄송해요. 목소리가 잘 들리지 않아요. "
+        "조금 더 천천히 또렷하게 다시 말씀해 주세요. "
+        "말씀하기 어려우시면 화면 아래 입력칸에 글자로 적어주셔도 돼요."
+    )
+    if lp:
+        return base + " " + lp
+    return base
+
+def get_next_response(user_text: str) -> str:
+    # 전역 명령 먼저 처리
+    cmd = parse_global_command(user_text)
+    if cmd == "reset":
+        # 시작부터 다시: 주소부터
+        st.session_state.step = "ASK_ADDRESS"
+        st.session_state.slots = {}
+        st.session_state.cart = []
+        st.session_state.last_prompt = ""
+        return "처음부터 다시 할게요. 먼저 배달받을 주소를 말씀해 주세요. 예: 인천 미추홀구"
+
+    if cmd == "repeat":
+        # 메인 루프에서 마지막 AI 다시 말하도록 처리
+        return "__REPEAT__"
+
+    # 음성 인식 실패 키워드
+    if user_text == "__NO_SPEECH__":
+        return fallback_no_speech_reply()
+
+    slots = st.session_state.slots
+    step = st.session_state.step
+
+    # 0) 주소
+    if step == "ASK_ADDRESS":
+        # 주소 버퍼 누적 (나눠 말하기)
+        buf = append_address_buffer(user_text)
+
+        # 완성도 낮으면 더 받기
+        if not looks_like_complete_address(buf):
+            st.session_state.last_prompt = "주소를 천천히 말씀해 주세요. 예: 인천 미추홀구 용현동"
+            return "좋아요. 조금 더 자세히 말씀해 주세요. 예: 용현동 "
+
+        slots["pending_addr"] = buf
+        st.session_state.step = "CONFIRM_ADDRESS"
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return f"{buf}로 배달할까요? 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    if step == "CONFIRM_ADDRESS":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            addr = slots.pop("pending_addr")
+            slots["addr"] = addr
+            slots["addr_buffer"] = addr
+            st.session_state.step = "ASK_CATEGORY"
+            st.session_state.last_prompt = "메뉴를 골라주세요."
+            return f"{addr}로 배달할게요. 메뉴를 골라주세요."
+        if yn == "no":
+            slots.pop("pending_addr", None)
+            slots["addr_buffer"] = ""
+            st.session_state.step = "ASK_ADDRESS"
+            st.session_state.last_prompt = "주소를 다시 말씀해 주세요."
+            return "알겠습니다. 주소를 다시 말씀해 주세요. 예: 인천 미추홀구"
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 1) 카테고리
+    if step == "ASK_CATEGORY":
+        cat = resolve_category(user_text)
+        if cat:
+            slots["pending_cat"] = cat
+            st.session_state.step = "CONFIRM_CATEGORY"
+            st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+            return f"{cat}이라고 들었습니다. 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        st.session_state.last_prompt = "메뉴를 골라주세요."
+        return "메뉴를 골라주세요."
+
+    if step == "CONFIRM_CATEGORY":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            slots["cat"] = slots.pop("pending_cat")
+            st.session_state.step = "ASK_BRAND"
+            brand_list = safe_join(BRANDS[slots["cat"]])
+            st.session_state.last_prompt = f"{brand_list} 중에서 골라주세요."
+            return f"좋아요. {brand_list} 중에서 가게를 골라주세요."
+        if yn == "no":
+            slots.pop("pending_cat", None)
+            st.session_state.step = "ASK_CATEGORY"
+            st.session_state.last_prompt = "메뉴를 다시 골라주세요. "
+            return "알겠습니다. 메뉴를 다시 골라주세요."
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 2) 브랜드
+    if step == "ASK_BRAND":
+        brand = resolve_brand(user_text, slots.get("cat"))
+        if brand:
+            if brand == "random":
+                # 랜덤은 첫 번째로
+                slots["pending_brand"] = BRANDS[slots["cat"]][0]
+                st.session_state.step = "CONFIRM_BRAND"
+                st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+                return f"그러면 {slots['pending_brand']}로 할게요. 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+            slots["pending_brand"] = brand
+            st.session_state.step = "CONFIRM_BRAND"
+            st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+            return f"{brand} 맞나요? 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+        brand_list = safe_join(BRANDS[slots["cat"]])
+        st.session_state.last_prompt = f"{brand_list} 중에서 골라주세요."
+        return f"죄송해요. {brand_list} 중에서 가게를 골라주세요."
+
+    if step == "CONFIRM_BRAND":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            slots["brand"] = slots.pop("pending_brand")
+            st.session_state.step = "ASK_TYPE"
+            menu_list = safe_join(list(MENU_DB[slots["cat"]].keys()))
+            st.session_state.last_prompt = f"{menu_list} 중에서 골라주세요."
+            return f"좋아요. {menu_list} 중에서 메뉴를 골라주세요."
+        if yn == "no":
+            slots.pop("pending_brand", None)
+            st.session_state.step = "ASK_BRAND"
+            brand_list = safe_join(BRANDS[slots["cat"]])
+            st.session_state.last_prompt = f"{brand_list} 중에서 다시 골라주세요."
+            return f"알겠습니다. {brand_list} 중에서 다시 골라주세요."
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 3) 메뉴 타입
+    if step == "ASK_TYPE":
+        mtype = resolve_type(user_text, slots.get("cat"))
+        if mtype:
+            slots["pending_type"] = mtype
+            price = MENU_DB[slots["cat"]][mtype]
+            st.session_state.step = "CONFIRM_TYPE"
+            st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+            return f"{mtype} 맞나요? 한 개에 {format_price(price)}입니다. 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        menu_list = safe_join(list(MENU_DB[slots["cat"]].keys()))
+        st.session_state.last_prompt = f"{menu_list} 중에서 골라주세요."
+        return f"죄송해요. {menu_list} 중에서 메뉴를 골라주세요."
+
+    if step == "CONFIRM_TYPE":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            slots["type"] = slots.pop("pending_type")
+            st.session_state.step = "ASK_QUANTITY"
+            st.session_state.last_prompt = "몇 개로 드릴까요? 예: 두 개, 열두 개"
+            return "좋아요. 몇 개로 드릴까요? 예: 두 개, 열두 개"
+        if yn == "no":
+            slots.pop("pending_type", None)
+            st.session_state.step = "ASK_TYPE"
+            menu_list = safe_join(list(MENU_DB[slots["cat"]].keys()))
+            st.session_state.last_prompt = f"{menu_list} 중에서 다시 골라주세요."
+            return f"알겠습니다. {menu_list} 중에서 다시 골라주세요."
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 4) 수량
+    if step == "ASK_QUANTITY":
+        qty = parse_quantity(user_text)
+        if qty is not None:
+            slots["pending_qty"] = qty
+            unit_price = MENU_DB[slots["cat"]][slots["type"]]
+            total = unit_price * qty
+            st.session_state.step = "CONFIRM_QUANTITY"
+            st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+            return f"{qty}개 맞나요? 총 {format_price(total)}입니다. 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        st.session_state.last_prompt = "몇 개인지 다시 말씀해 주세요. 예: 두 개, 열두 개"
+        return "죄송해요. 몇 개인지 다시 말씀해 주세요. 예: 두 개, 열두 개"
+
+    if step == "CONFIRM_QUANTITY":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            slots["qty"] = slots.pop("pending_qty")
+            st.session_state.step = "ASK_OPTION"
+            st.session_state.last_prompt = "콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+            return "콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+        if yn == "no":
+            slots.pop("pending_qty", None)
+            st.session_state.step = "ASK_QUANTITY"
+            st.session_state.last_prompt = "몇 개로 드릴까요?"
+            return "알겠습니다. 몇 개로 드릴까요?"
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 5) 옵션
+    if step == "ASK_OPTION":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            slots["opt"] = "콜라 추가"
+            st.session_state.step = "CONFIRM_OPTION"
+            st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+            return "콜라 추가 맞나요? 맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        if yn == "no":
+            slots["opt"] = "없음"
+            st.session_state.step = "ITEM_ADDED"
+            # 아이템 확정 → 장바구니에 넣기
+            item = build_cart_item(slots)
+            st.session_state.cart.append(item)
+            clear_item_slots(slots)
+
+            s = cart_summary_text(st.session_state.cart)
+            total = cart_total(st.session_state.cart)
+            st.session_state.last_prompt = "더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+            return f"장바구니에 담았어요. 현재 {s}. 합계 {format_price(total)}. 더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+
+        st.session_state.last_prompt = "콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+        return "콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+
+    if step == "CONFIRM_OPTION":
+        yn = resolve_yesno(user_text)
+        if yn == "yes":
+            st.session_state.step = "ITEM_ADDED"
+            item = build_cart_item(slots)
+            st.session_state.cart.append(item)
+            clear_item_slots(slots)
+
+            s = cart_summary_text(st.session_state.cart)
+            total = cart_total(st.session_state.cart)
+            st.session_state.last_prompt = "더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+            return f"좋아요. 장바구니에 담았어요. 현재 {s}. 합계 {format_price(total)}. 더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+
+        if yn == "no":
+            # 옵션 다시
+            st.session_state.step = "ASK_OPTION"
+            st.session_state.last_prompt = "콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+            return "알겠습니다. 콜라를 추가할까요? 맞아요 또는 아니요로 말씀해 주세요."
+
+        st.session_state.last_prompt = "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+        return "맞으면 맞아요, 아니면 아니요라고 말씀해 주세요."
+
+    # 6) 장바구니 다음 행동
+    if step == "ITEM_ADDED":
+        act = parse_add_or_checkout(user_text)
+        if act == "add":
+            st.session_state.step = "ASK_CATEGORY"
+            st.session_state.last_prompt = "메뉴를 골라주세요."
+            return "좋아요. 메뉴를 골라주세요."
+
+        if act == "checkout":
+            st.session_state.step = "FINAL_CONFIRM_CART"
+            total = cart_total(st.session_state.cart)
+            summary = cart_summary_text(st.session_state.cart)
+            addr = st.session_state.slots.get("addr", "")
+            st.session_state.last_prompt = "주문하려면 주문, 더 담으려면 추가, 취소하려면 취소라고 말씀해 주세요."
+            return (
+                f"주문 내용을 확인할게요. {summary}. "
+                f"배달 주소는 {addr}. "
+                f"총 {format_price(total)}입니다. "
+                "주문하려면 주문, 더 담으려면 추가, 취소하려면 취소라고 말씀해 주세요."
+            )
+
+        st.session_state.last_prompt = "더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+        return "더 담으실래요? 추가 또는 결제라고 말씀해 주세요."
+
+    # 7) 최종 주문 확인
+    if step == "FINAL_CONFIRM_CART":
+        t = normalize(user_text)
+
+        if "추가" in t:
+            st.session_state.step = "ASK_CATEGORY"
+            st.session_state.last_prompt = "메뉴를 골라주세요."
+            return "좋아요. 메뉴를 골라주세요."
+
+        cc = resolve_confirm_cancel(user_text)
+        if cc == "confirm":
+            st.session_state.step = "DONE"
+            total = cart_total(st.session_state.cart)
+            st.session_state.last_prompt = ""
+            return f"주문 완료됐습니다. 총 {format_price(total)}입니다. 이용해 주셔서 감사합니다."
+
+        if cc == "cancel":
+            # 취소: 장바구니만 비우고 주소는 유지
+            st.session_state.cart = []
+            st.session_state.step = "ASK_CATEGORY"
+            st.session_state.last_prompt = "메뉴를 골라주세요."
+            return "주문을 취소했어요. 메뉴를 다시 골라주세요."
+
+        st.session_state.last_prompt = "주문하려면 주문, 더 담으려면 추가, 취소하려면 취소라고 말씀해 주세요."
+        return "주문하려면 주문, 더 담으려면 추가, 취소하려면 취소라고 말씀해 주세요."
+
+    return "죄송해요. 다시 말씀해 주세요."
+
+
+def build_cart_item(slots: dict):
+    cat = slots.get("cat", "")
+    brand = slots.get("brand", "")
+    mtype = slots.get("type", "")
+    qty = slots.get("qty", 1)
+    opt = slots.get("opt", "없음")
+
+    unit_price = 0
+    try:
+        unit_price = int(MENU_DB[cat][mtype])
+    except Exception:
+        unit_price = 0
+
+    item_total = unit_price * qty
+    if opt == "콜라 추가":
+        item_total += 2000
+
+    return {
+        "cat": cat,
+        "brand": brand,
+        "type": mtype,
+        "qty": qty,
+        "opt": opt,
+        "unit_price": unit_price,
+        "item_total": item_total,
+    }
+
+def clear_item_slots(slots: dict):
+    # 다음 아이템을 위해 선택 정보만 비우기 (주소는 유지)
+    keys = ["pending_cat", "pending_brand", "pending_type", "pending_qty", "cat", "brand", "type", "qty", "opt"]
+    i = 0
+    while i < len(keys):
+        slots.pop(keys[i], None)
+        i += 1
+
+
+# =========================================================
+# 상태 초기화
+# =========================================================
+if "initialized" not in st.session_state:
+    st.session_state.initialized = True
+    st.session_state.started = False
+    st.session_state.messages = []
+    st.session_state.step = "ASK_ADDRESS"
+    st.session_state.slots = {}
+    st.session_state.cart = []
+    st.session_state.pending_tts = None
+    st.session_state.component_key = 0
+    st.session_state._last_speech = ""
+    st.session_state.last_ai = ""
+    st.session_state.last_prompt = ""
+
+
+# =========================================================
+# 스타일 / UI
+# =========================================================
+st.markdown(
+    """
+<style>
+.block-container { padding-top: 1.6rem; max-width: 820px; }
+h1 { text-align: center; margin-bottom: 0.4rem; }
+.subtitle { text-align: center; color: #9aa0a6; margin-bottom: 1.0rem; font-size: 1.05rem; }
+
+.helpbox {
+    background: #fff2e5;
+    border: 2px solid #ffb36b;
+    color: #5a2d0c;
+    padding: 14px 16px;
+    border-radius: 14px;
+    margin: 10px 0 14px 0;
+    font-size: 1.02rem;
+    line-height: 1.5;
+}
+.badge {
+    display: inline-block;
+    background: #111827;
+    color: #e5e7eb;
+    padding: 8px 12px;
+    border-radius: 999px;
+    font-size: 0.95rem;
+    margin: 6px 0 12px 0;
+}
+
+.msg-ai {
+    background: linear-gradient(135deg, #667eea, #764ba2);
+    color: white;
+    padding: 16px 18px;
+    border-radius: 18px 18px 18px 6px;
+    margin: 10px 0;
+    max-width: 90%;
+    font-size: 1.12rem;
+    line-height: 1.55;
+    word-break: keep-all;
+}
+.msg-user {
+    background: #eaffef;
+    color: #146c2e;
+    padding: 14px 16px;
+    border-radius: 18px 18px 6px 18px;
+    margin: 10px 0 10px auto;
+    max-width: 86%;
+    text-align: right;
+    font-size: 1.10rem;
+    word-break: keep-all;
+}
+
+.note {
+    text-align: center;
+    color: #9aa0a6;
+    margin-top: 8px;
+    font-size: 0.95rem;
+}
+
+.receipt {
+    background: #ffffff;
+    padding: 18px 18px;
+    border: 2px solid #ff6b35;
+    border-radius: 14px;
+    margin: 14px 0;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.10);
+}
+.receipt h3 { margin: 0 0 10px 0; color: #111827; }
+.receipt .row { display: flex; justify-content: space-between; margin: 6px 0; color: #111827; font-size: 1.02rem; }
+.receipt .total { margin-top: 10px; font-size: 1.20rem; font-weight: 800; color: #ff6b35; }
+
+.stButton > button {
+    font-size: 1.05rem;
+    padding: 12px 16px;
+    border-radius: 12px;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+st.title("🎤 소리식탁")
+st.markdown('<p class="subtitle">음성으로 편하게 주문하세요</p>', unsafe_allow_html=True)
+
+st.markdown(
+    """
+<div class="helpbox">
+<b>도움말</b><br>
+1) 말하기가 어려우면 화면 아래 입력칸에 글자로 적어도 돼요.<br>
+2) 어디서든 <b>"처음"</b>이라고 말하면 처음부터 다시 시작해요.<br>
+3) 어디서든 <b>"다시"</b>라고 말하면 방금 안내를 다시 들을 수 있어요.
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+st.markdown(f'<div class="badge">지금 단계: {stage_label(st.session_state.step)}</div>', unsafe_allow_html=True)
+
+
+# =========================================================
+# TTS+STT 컴포넌트
+# - 핵심 변경:
+#   1) AI 말 시작 전에 tick(똑딱)
+#   2) 주소 단계는 tts_rate 느리게, listen_delay 길게, silence_ms 크게
+#   3) 인식 실패 시 __NO_SPEECH__ 전송
+# =========================================================
+def voice_component(tts_text=None, listen_after=True, nonce=0, silence_ms=2500, tts_rate=0.92, listen_delay_ms=520):
+    tts_json = json.dumps(tts_text, ensure_ascii=False) if tts_text else "null"
+
+    html = f"""
+<!-- nonce:{nonce} -->
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+* {{ margin: 0; padding: 0; box-sizing: border-box; }}
+body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }}
+.container {{ padding: 12px 12px; }}
+#status {{
+    padding: 14px 14px;
+    border-radius: 14px;
+    text-align: center;
+    font-size: 1.1rem;
+    font-weight: 700;
+    margin-bottom: 10px;
+}}
+.speaking {{ background: linear-gradient(135deg, #ff9a56, #ff6b35); color: white; }}
+.listening {{
+    background: linear-gradient(135deg, #667eea, #764ba2);
+    color: white;
+    animation: pulse 1.2s infinite;
+}}
+.done {{ background: #22c55e; color: white; }}
+.waiting {{ background: #111827; color: #e5e7eb; }}
+.error {{ background: #fee2e2; color: #991b1b; }}
+@keyframes pulse {{
+    0%, 100% {{ transform: scale(1); }}
+    50% {{ transform: scale(1.015); }}
+}}
+#result {{
+    padding: 12px 12px;
+    background: #0b1220;
+    color: #e5e7eb;
+    border-radius: 12px;
+    min-height: 44px;
+    font-size: 1.02rem;
+    border: 1px solid rgba(255,255,255,0.08);
+}}
+#result.active {{ border-color: rgba(102,126,234,0.7); }}
+#hint {{ text-align: center; color: rgba(229,231,235,0.75); font-size: 0.95rem; margin-top: 8px; }}
+</style>
+</head>
+<body>
+<div class="container">
+    <div id="status" class="waiting">준비 중...</div>
+    <div id="result"></div>
+    <div id="hint"></div>
+</div>
+
+<script>
+(function() {{
+    const ttsText = {tts_json};
+    const listenAfter = {str(listen_after).lower()};
+    const SILENCE_MS = {int(silence_ms)};
+    const TTS_RATE = {float(tts_rate)};
+    const LISTEN_DELAY_MS = {int(listen_delay_ms)};
+
+    const statusEl = document.getElementById('status');
+    const resultEl = document.getElementById('result');
+    const hintEl = document.getElementById('hint');
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    let finalText = '';
+    let silenceTimer = null;
+    let retryCount = 0;
+    const MAX_RETRIES = 2;
+
+    // -----------------------------
+    // [추가] WebAudio 안정화: AudioContext를 전역으로 유지 + resume
+    // -----------------------------
+    let audioCtx = null;
+
+    function ensureAudio() {{
+        try {{
+            if (!audioCtx) {{
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }}
+            if (audioCtx.state === 'suspended') {{
+                audioCtx.resume().catch(() => {{}});
+            }}
+        }} catch (e) {{}}
+    }}
+
+    // 부모(스트림릿) 문서에서 최초 클릭/터치가 들어오면 WebAudio unlock 시도
+    try {{
+        const parentDoc = window.parent.document;
+        const unlock = () => ensureAudio();
+        parentDoc.addEventListener('pointerdown', unlock, {{ once: true, passive: true }});
+        parentDoc.addEventListener('touchstart', unlock, {{ once: true, passive: true }});
+        parentDoc.addEventListener('mousedown', unlock, {{ once: true, passive: true }});
+    }} catch (e) {{}}
+
+    function setStatus(text, type) {{
+        statusEl.textContent = text;
+        statusEl.className = type;
+        resultEl.className = (type === 'listening') ? 'active' : '';
+    }}
+    // -----------------------------
+    // [수정] beep(똑딱): ensureAudio() 후 oscillator로 소리 신호
+    //  - app_final_3.py와 동일한 순서/톤:
+    //    (1) STT 시작: 880Hz 120ms
+    //    (2) TTS 시작 직전: 660Hz 80ms
+    //    (3) TTS 종료 직후: 520Hz 80ms
+    // -----------------------------
+    function beep(freq=660, duration=80) {{
+        try {{
+            ensureAudio();
+            if (!audioCtx) return;
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+
+            const now = audioCtx.currentTime;
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.linearRampToValueAtTime(0.06, now + 0.01);
+            gain.gain.linearRampToValueAtTime(0.0001, now + duration / 1000);
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            osc.start(now);
+            osc.stop(now + duration / 1000 + 0.02);
+        }} catch (e) {{}}
+    }}
+
+
+    function submitToStreamlit(text) {{
+        try {{
+            const parentDoc = window.parent.document;
+            const textInput =
+                parentDoc.querySelector('input[data-testid="stTextInput"]') ||
+                parentDoc.querySelector('input[type="text"]');
+
+            if (textInput) {{
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(textInput, text);
+                const inputEvent = new Event('input', {{ bubbles: true }});
+                textInput.dispatchEvent(inputEvent);
+
+                setTimeout(() => {{
+                    const submitBtn =
+                        parentDoc.querySelector('button[kind="secondaryFormSubmit"]') ||
+                        parentDoc.querySelector('form button[type="submit"]') ||
+                        parentDoc.querySelector('button[data-testid="stFormSubmitButton"]');
+
+                    if (submitBtn) submitBtn.click();
+                }}, 120);
+
+                return true;
+            }}
+
+            const url = new URL(window.parent.location.href);
+            url.searchParams.set('speech_result', encodeURIComponent(text));
+            url.searchParams.set('_ts', Date.now());
+            window.parent.location.href = url.toString();
+        }} catch (e) {{
+            console.error('Submit error:', e);
+        }}
+        return true;
+    }}
+
+    function startSTT() {{
+        if (!SpeechRecognition) {{
+            setStatus('이 브라우저는 음성 인식을 지원하지 않아요', 'error');
+            hintEl.textContent = '아래 입력칸에 글자로 적어주세요';
+            return;
+        }}
+
+        recognition = new SpeechRecognition();
+        recognition.lang = 'ko-KR';
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        recognition.onstart = () => {{
+            beep(880, 120);
+            setStatus('듣고 있어요. 말씀하세요.', 'listening');
+            hintEl.textContent = '말이 끝나면 자동으로 인식돼요';
+            finalText = '';
+        }};
+
+        recognition.onresult = (event) => {{
+            let interim = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {{
+                const t = event.results[i][0].transcript;
+                if (event.results[i].isFinal) {{
+                    finalText += t;
+                }} else {{
+                    interim += t;
+                }}
+            }}
+            resultEl.innerHTML = finalText + '<span style="opacity:0.6"> ' + interim + '</span>';
+
+            if (silenceTimer) clearTimeout(silenceTimer);
+            silenceTimer = setTimeout(() => {{
+                if (recognition) recognition.stop();
+            }}, SILENCE_MS);
+        }};
+
+        recognition.onend = () => {{
+            if (silenceTimer) clearTimeout(silenceTimer);
+
+            const result = (finalText || '').trim();
+
+            if (result) {{
+                setStatus('인식 완료', 'done');
+                resultEl.innerHTML = result;
+                hintEl.textContent = '처리 중...';
+                setTimeout(() => submitToStreamlit(result), 200);
+            }} else {{
+                retryCount++;
+                if (retryCount <= MAX_RETRIES) {{
+                    setStatus('다시 말씀해 주세요', 'waiting');
+                    hintEl.textContent = '음성이 잘 안 들렸어요';
+                    setTimeout(() => submitToStreamlit('__NO_SPEECH__'), 180);
+                }} else {{
+                    setStatus('음성이 안 들렸어요', 'error');
+                    hintEl.textContent = '아래 입력칸에 글자로 적어주세요';
+                    setTimeout(() => submitToStreamlit('__NO_SPEECH__'), 180);
+                }}
+            }}
+        }};
+
+        recognition.onerror = (event) => {{
+            console.log('STT error:', event.error);
+            if (event.error === 'not-allowed') {{
+                setStatus('마이크 권한이 필요해요', 'error');
+                hintEl.textContent = '브라우저에서 마이크를 허용해 주세요';
+            }} else {{
+                setStatus('음성 인식 오류', 'error');
+                hintEl.textContent = '아래 입력칸을 이용해 주세요';
+            }}
+        }};
+
+        try {{
+            recognition.start();
+        }} catch(e) {{
+            setStatus('음성 인식 시작 실패', 'error');
+            hintEl.textContent = '아래 입력칸을 이용해 주세요';
+        }}
+    }}
+
+    function speak(text, callback) {{
+        // -----------------------------
+        // [핵심] "답변 시작 직전" 틱을 확실히
+        // - ensureAudio()로 unlock을 먼저 시도
+        // - tick()을 TTS 직전에 1회 호출
+        // -----------------------------
+        ensureAudio();
+
+        setStatus('안내 중...', 'speaking');
+        resultEl.innerHTML = '';
+        hintEl.textContent = '';
+
+        try {{
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(text);
+            utter.lang = 'ko-KR';
+            utter.rate = TTS_RATE;
+            utter.pitch = 1.0;
+
+            utter.onend = () => {{
+                setStatus('대기 중', 'waiting');
+                setTimeout(() => {{
+                    beep(520, 80);
+                    if (callback) callback();
+                }}, 80);
+            }};
+            utter.onerror = () => {{
+                if (callback) callback();
+            }};
+
+            setTimeout(() => window.speechSynthesis.speak(utter), 80);
+        }} catch(e) {{
+            if (callback) callback();
+        }}
+    }}
+
+    setTimeout(() => {{
+        // 컴포넌트 로드 시점에도 오디오 unlock을 한 번 시도
+        ensureAudio();
+
+        if (ttsText) {{
+            speak(ttsText, () => {{
+                if (listenAfter) {{
+                    setTimeout(() => startSTT(), LISTEN_DELAY_MS);
+                }}
+            }});
+        }} else if (listenAfter) {{
+            startSTT();
+        }}
+    }}, 180);
+}})();
+</script>
+</body>
+</html>
+"""
+    components.html(html, height=160, scrolling=False)
+
+
+
+# =========================================================
+# URL 파라미터 fallback
+# =========================================================
+if "speech_result" in st.query_params:
+    import urllib.parse
+    speech = urllib.parse.unquote(st.query_params.get("speech_result", ""))
+    if speech and speech != st.session_state._last_speech:
+        st.session_state._last_speech = speech
+
+        # user 메시지
+        st.session_state.messages.append({"role": "user", "content": speech})
+
+        # 응답
+        resp = get_next_response(speech)
+
+        # "다시" 처리
+        if resp == "__REPEAT__":
+            last_ai = st.session_state.last_ai or ""
+            if last_ai:
+                st.session_state.pending_tts = last_ai
+                st.session_state.component_key += 1
+            st.query_params.clear()
+            st.rerun()
+
+        st.session_state.messages.append({"role": "assistant", "content": resp})
+        say_and_store(resp)
+        st.session_state.component_key += 1
+
+        st.query_params.clear()
+        st.rerun()
+
+
+# =========================================================
+# 시작 화면
+# =========================================================
+if not st.session_state.started:
+    st.markdown(
         """
-        st.markdown(audio_html, unsafe_allow_html=True)
-    except Exception as e:
-        st.warning("음성 출력을 사용할 수 없습니다.")
+<div style="text-align: center; padding: 18px 0;">
+  <p style="font-size: 1.1rem; color: #9aa0a6; margin-bottom: 12px;">
+    시작하기를 누르면 안내가 나오고, 자동으로 음성 인식이 시작돼요.
+  </p>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
-# ===== 세션 상태 초기화 =====
-def init_session():
-    """세션 상태 초기화"""
-    if "step" not in st.session_state:
-        st.session_state.step = 0
-    if "category" not in st.session_state:
-        st.session_state.category = None
-    if "menu_type" not in st.session_state:
-        st.session_state.menu_type = None
-    if "brand" not in st.session_state:
-        st.session_state.brand = None
-    if "menu_item" not in st.session_state:
-        st.session_state.menu_item = None
-    if "menu_price" not in st.session_state:
-        st.session_state.menu_price = 0
-    if "option" not in st.session_state:
-        st.session_state.option = None
-    if "option_price" not in st.session_state:
-        st.session_state.option_price = 0
-    if "total_price" not in st.session_state:
-        st.session_state.total_price = 0
-    if "tts_played" not in st.session_state:
-        st.session_state.tts_played = {}
+    if st.button("시작하기", use_container_width=True, type="primary"):
+        st.session_state.started = True
+        first_msg = "안녕하세요. 소리식탁입니다. 먼저 배달받을 주소를 말씀해 주세요. 예: 인천 미추홀구"
+        st.session_state.messages.append({"role": "assistant", "content": first_msg})
+        say_and_store(first_msg)
+        st.session_state.step = "ASK_ADDRESS"
+        st.session_state.component_key += 1
+        st.rerun()
 
-def reset_session():
-    """세션 완전 초기화 (처음부터)"""
-    for key in list(st.session_state.keys()):
-        del st.session_state[key]
-    init_session()
+    st.stop()
 
-def go_back():
-    """이전 단계로"""
-    if st.session_state.step > 0:
-        st.session_state.step -= 1
-        # 해당 단계 데이터 초기화
-        if st.session_state.step == 0:
-            st.session_state.category = None
-        elif st.session_state.step == 1:
-            st.session_state.menu_type = None
-        elif st.session_state.step == 2:
-            st.session_state.brand = None
-        elif st.session_state.step == 3:
-            st.session_state.menu_item = None
-            st.session_state.menu_price = 0
-        elif st.session_state.step == 4:
-            st.session_state.option = None
-            st.session_state.option_price = 0
 
-# ===== AI 메시지 출력 =====
-def ai_message(text, play_tts=True):
-    """AI 메시지를 화면에 표시하고 TTS로 읽어줌"""
-    st.markdown(f'<div class="ai-message">🤖 {text}</div>', unsafe_allow_html=True)
-    
-    # TTS 재생 (각 메시지는 한 번만 재생)
-    tts_key = f"tts_{st.session_state.step}_{text[:20]}"
-    if play_tts and tts_key not in st.session_state.tts_played:
-        text_to_speech(text)
-        st.session_state.tts_played[tts_key] = True
+# =========================================================
+# 대화 렌더링
+# =========================================================
+i = 0
+while i < len(st.session_state.messages):
+    msg = st.session_state.messages[i]
+    if msg["role"] == "assistant":
+        st.markdown(f'<div class="msg-ai">{msg["content"]}</div>', unsafe_allow_html=True)
+    else:
+        # __NO_SPEECH__는 사용자 말풍선에 그대로 보이지 않게 처리
+        if msg["content"] == "__NO_SPEECH__":
+            st.markdown('<div class="msg-user" style="background:#ffe4e6;color:#9f1239;">음성이 안 들렸어요</div>', unsafe_allow_html=True)
+        else:
+            st.markdown(f'<div class="msg-user">{msg["content"]}</div>', unsafe_allow_html=True)
+    i += 1
 
-# ===== 메인 앱 =====
-def main():
-    init_session()
-    
-    # 헤더
-    st.title("🍽️ 소리식탁")
-    
-    # 진행 상태 표시
-    progress = min(st.session_state.step / 7, 1.0)
-    st.progress(progress)
-    
-    # 탈출 버튼 (항상 표시)
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        if st.button("🔄 처음부터", use_container_width=True):
-            reset_session()
-            st.rerun()
-    with col2:
-        if st.button("⬅️ 이전", use_container_width=True):
-            go_back()
-            st.rerun()
-    with col3:
-        if st.button("🛒 장바구니", use_container_width=True):
-            # 현재 장바구니 상태 보여주기
-            if st.session_state.menu_item:
-                st.info(f"현재 담긴 메뉴: {st.session_state.menu_item} ({st.session_state.menu_price:,}원)")
-            else:
-                st.info("아직 담긴 메뉴가 없어요.")
-    
-    st.markdown("---")
-    
-    # ===== Step 0: 시작 화면 =====
-    if st.session_state.step == 0:
-        ai_message(f"{USER_INFO['name']}님, 안녕하세요! 소리식탁이에요. 😊\n\n천천히 말씀해 주시면 제가 도울게요.")
-        
-        st.markdown("### 주문을 시작할까요?")
-        
-        if st.button("🎤 네, 시작할게요!", type="primary", use_container_width=True):
-            st.session_state.step = 1
-            st.rerun()
-        
-        # 텍스트 입력도 가능
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("입력창", placeholder="'시작'이라고 입력해 보세요", label_visibility="collapsed")
-        if user_input and ("시작" in user_input or "네" in user_input or "응" in user_input):
-            st.session_state.step = 1
-            st.rerun()
-    
-    # ===== Step 1: 카테고리 선택 =====
-    elif st.session_state.step == 1:
-        ai_message("자주 선택되는 3가지를 가져왔어요.\n\n**치킨, 피자, 중식** 중에 어떤 걸로 할까요?\n\n천천히 골라도 괜찮아요. 😊")
-        
-        st.markdown("### 메뉴를 선택해 주세요")
-        
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            if st.button("🍗\n\n치킨", use_container_width=True):
-                st.session_state.category = "치킨"
-                st.session_state.step = 2
-                st.rerun()
-        with col2:
-            if st.button("🍕\n\n피자", use_container_width=True):
-                st.session_state.category = "피자"
-                st.session_state.step = 2
-                st.rerun()
-        with col3:
-            if st.button("🥢\n\n중식", use_container_width=True):
-                st.session_state.category = "중식"
-                st.session_state.step = 2
-                st.rerun()
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("카테고리 입력", placeholder="치킨, 피자, 중식", label_visibility="collapsed")
-        if user_input:
-            user_input_lower = user_input.lower()
-            if "치킨" in user_input_lower or "chicken" in user_input_lower:
-                st.session_state.category = "치킨"
-                st.session_state.step = 2
-                st.rerun()
-            elif "피자" in user_input_lower or "pizza" in user_input_lower:
-                st.session_state.category = "피자"
-                st.session_state.step = 2
-                st.rerun()
-            elif "중식" in user_input_lower or "중국" in user_input_lower:
-                st.session_state.category = "중식"
-                st.session_state.step = 2
-                st.rerun()
-    
-    # ===== Step 2: 세부 메뉴 선택 =====
-    elif st.session_state.step == 2:
-        category = st.session_state.category
-        menu_types = MENU_DATA[category]["종류"]
-        
-        ai_message(f"{category} 선택하셨네요! 👍\n\n**{', '.join(menu_types)}** 중에 어떤 게 좋으세요?\n\n더 있으면 '더'라고 말해주세요.")
-        
-        st.markdown(f"### {category} 종류를 선택해 주세요")
-        
-        cols = st.columns(len(menu_types))
-        emojis = {"후라이드": "🍗", "양념": "🌶️", "간장": "🍯", 
-                  "페퍼로니": "🍕", "치즈": "🧀", "불고기": "🥩",
-                  "짜장면": "🍜", "짬뽕": "🌶️", "탕수육": "🍖"}
-        
-        for i, menu_type in enumerate(menu_types):
-            emoji = emojis.get(menu_type, "🍴")
-            with cols[i]:
-                if st.button(f"{emoji}\n\n{menu_type}", use_container_width=True):
-                    st.session_state.menu_type = menu_type
-                    st.session_state.step = 3
-                    st.rerun()
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("메뉴 종류 입력", placeholder=f"{', '.join(menu_types)}", label_visibility="collapsed")
-        if user_input:
-            for menu_type in menu_types:
-                if menu_type in user_input:
-                    st.session_state.menu_type = menu_type
-                    st.session_state.step = 3
-                    st.rerun()
-    
-    # ===== Step 3: 브랜드 선택 =====
-    elif st.session_state.step == 3:
-        category = st.session_state.category
-        brands = list(MENU_DATA[category]["브랜드"].keys())
-        
-        ai_message(f"{st.session_state.menu_type} 선택하셨어요! 맛있는 선택이에요! 😋\n\n선호하는 브랜드가 있으세요?\n\n**{', '.join(brands)}** 중에 골라주시거나,\n없으면 **'아무거나'**라고 해주세요.")
-        
-        st.markdown("### 브랜드를 선택해 주세요")
-        
-        cols = st.columns(len(brands) + 1)
-        for i, brand in enumerate(brands):
-            with cols[i]:
-                if st.button(f"🏪\n\n{brand}", use_container_width=True):
-                    st.session_state.brand = brand
-                    # 첫 번째 메뉴 자동 선택
-                    menus = MENU_DATA[category]["브랜드"][brand]
-                    first_menu = list(menus.keys())[0]
-                    st.session_state.menu_item = first_menu
-                    st.session_state.menu_price = menus[first_menu]
-                    st.session_state.step = 4
-                    st.rerun()
-        
-        # 아무거나 버튼
-        with cols[-1]:
-            if st.button("🎲\n\n아무거나", use_container_width=True):
-                st.session_state.brand = brands[0]  # 첫 번째 브랜드로
-                menus = MENU_DATA[category]["브랜드"][brands[0]]
-                first_menu = list(menus.keys())[0]
-                st.session_state.menu_item = first_menu
-                st.session_state.menu_price = menus[first_menu]
-                st.session_state.step = 4
-                st.rerun()
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("브랜드 입력", placeholder=f"{', '.join(brands)}, 아무거나", label_visibility="collapsed")
-        if user_input:
-            if "아무" in user_input or "상관" in user_input:
-                st.session_state.brand = brands[0]
-                menus = MENU_DATA[category]["브랜드"][brands[0]]
-                first_menu = list(menus.keys())[0]
-                st.session_state.menu_item = first_menu
-                st.session_state.menu_price = menus[first_menu]
-                st.session_state.step = 4
-                st.rerun()
-            else:
-                for brand in brands:
-                    if brand.lower() in user_input.lower():
-                        st.session_state.brand = brand
-                        menus = MENU_DATA[category]["브랜드"][brand]
-                        first_menu = list(menus.keys())[0]
-                        st.session_state.menu_item = first_menu
-                        st.session_state.menu_price = menus[first_menu]
-                        st.session_state.step = 4
-                        st.rerun()
-    
-    # ===== Step 4: 옵션 선택 =====
-    elif st.session_state.step == 4:
-        price = st.session_state.menu_price
-        drink_price = OPTIONS["음료"]["콜라 1.25L"]
-        total_with_drink = price + drink_price
-        
-        ai_message(f"{st.session_state.brand} {st.session_state.menu_item}, **{price:,}원**이에요.\n\n음료 추가하시겠어요?\n콜라 추가하면 **총 {total_with_drink:,}원**이에요.")
-        
-        st.markdown("### 음료를 추가할까요?")
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button(f"🥤\n\n콜라 추가\n(+{drink_price:,}원)", use_container_width=True):
-                st.session_state.option = "콜라 1.25L"
-                st.session_state.option_price = drink_price
-                st.session_state.total_price = price + drink_price
-                st.session_state.step = 5
-                st.rerun()
-        with col2:
-            if st.button("❌\n\n추가 안 함", use_container_width=True):
-                st.session_state.option = "없음"
-                st.session_state.option_price = 0
-                st.session_state.total_price = price
-                st.session_state.step = 5
-                st.rerun()
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("옵션 입력", placeholder="콜라 추가, 안 할래요", label_visibility="collapsed")
-        if user_input:
-            if "콜라" in user_input or "추가" in user_input or "응" in user_input or "네" in user_input:
-                st.session_state.option = "콜라 1.25L"
-                st.session_state.option_price = drink_price
-                st.session_state.total_price = price + drink_price
-                st.session_state.step = 5
-                st.rerun()
-            elif "안" in user_input or "없" in user_input or "아니" in user_input:
-                st.session_state.option = "없음"
-                st.session_state.option_price = 0
-                st.session_state.total_price = price
-                st.session_state.step = 5
-                st.rerun()
-    
-    # ===== Step 5: 주소 확인 =====
-    elif st.session_state.step == 5:
-        total = st.session_state.total_price
-        option_text = f" + {st.session_state.option}" if st.session_state.option != "없음" else ""
-        
-        ai_message(f"지금까지 정리할게요.\n\n**{st.session_state.menu_item}{option_text}**, 총 **{total:,}원**이에요.\n\n배달은 등록된 **'{USER_INFO['address_alias']}'**으로 할까요?\n\n천천히 해도 괜찮아요. 😊")
-        
-        st.markdown("### 배달 주소를 확인해 주세요")
-        
-        st.info(f"📍 {USER_INFO['address_alias']}: {USER_INFO['address']}")
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("✅\n\n네, 맞아요", type="primary", use_container_width=True):
-                st.session_state.step = 6
-                st.rerun()
-        with col2:
-            if st.button("✏️\n\n주소 변경", use_container_width=True):
-                st.warning("MVP 버전에서는 기본 주소만 지원해요. 🙏")
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("확인 입력", placeholder="네, 응, 맞아요", label_visibility="collapsed")
-        if user_input:
-            if "응" in user_input or "네" in user_input or "맞" in user_input or "그래" in user_input:
-                st.session_state.step = 6
-                st.rerun()
-    
-    # ===== Step 6: 주문서 확인 =====
-    elif st.session_state.step == 6:
-        total = st.session_state.total_price
-        option_text = f"• {st.session_state.option}" if st.session_state.option != "없음" else ""
-        
-        ai_message("주문서를 만들었어요. 확인해 주세요!")
-        
-        # 주문서 카드
-        order_html = f"""
-        <div class="order-card">
-            <h2 style="text-align: center;">🍽️ 소리식탁 주문서</h2>
-            <hr>
-            <p><strong>[주문 메뉴]</strong></p>
-            <p>• {st.session_state.brand} {st.session_state.menu_item}</p>
-            <p>{option_text}</p>
-            <hr>
-            <p><strong>[배달 주소]</strong></p>
-            <p>🏠 {USER_INFO['address_alias']}</p>
-            <p>{USER_INFO['address_masked']} (안심 처리됨)</p>
-            <hr>
-            <p><strong>[결제 방법]</strong></p>
-            <p>💳 만나서 결제 (현금/카드)</p>
-            <hr>
-            <p style="font-size: 28px; text-align: center;"><strong>합계: {total:,}원</strong></p>
-            <p style="font-size: 14px; color: gray; text-align: center;">*상세 주소는 가게에만 전달됩니다*</p>
-        </div>
-        """
-        st.markdown(order_html, unsafe_allow_html=True)
-        
-        ai_message("이대로 주문할까요?\n\n맞으면 **'주문해줘'**, 수정하려면 **'다시'**라고 해주세요.")
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("✅\n\n주문할게요!", type="primary", use_container_width=True):
-                st.session_state.step = 7
-                st.rerun()
-        with col2:
-            if st.button("🔄\n\n다시 할게요", use_container_width=True):
-                reset_session()
-                st.rerun()
-        
-        # 텍스트 입력
-        st.markdown("##### 💬 또는 아래에 입력해도 돼요")
-        user_input = st.text_input("주문 확인", placeholder="주문해줘, 다시", label_visibility="collapsed")
-        if user_input:
-            if "주문" in user_input or "응" in user_input or "네" in user_input:
-                st.session_state.step = 7
-                st.rerun()
-            elif "다시" in user_input or "처음" in user_input:
-                reset_session()
-                st.rerun()
-    
-    # ===== Step 7: 주문 완료 =====
-    elif st.session_state.step == 7:
-        total = st.session_state.total_price
-        option_text = f" + {st.session_state.option}" if st.session_state.option != "없음" else ""
-        
-        # 완료 메시지
-        complete_text = f"주문 완료됐어요! 🎉\n\n{st.session_state.brand} {st.session_state.menu_item}{option_text},\n총 **{total:,}원**.\n\n약 30분 후에 도착할 예정이에요.\n**현금이나 카드 준비해 주세요!**\n\n맛있게 드세요, {USER_INFO['name']}님! 😊"
-        
-        ai_message(complete_text)
-        
-        # 완료 카드
-        complete_html = f"""
-        <div class="complete-card">
-            <h1>✅ 주문 완료!</h1>
-            <hr>
-            <p><strong>주문번호:</strong> #20240130-001</p>
-            <p><strong>예상 도착:</strong> 약 30분</p>
-            <p><strong>결제:</strong> 만나서 결제 ({total:,}원)</p>
-        </div>
-        """
-        st.markdown(complete_html, unsafe_allow_html=True)
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("📞\n\n가게에 문의하기", use_container_width=True):
-                st.info("📞 가게 전화번호: 02-1234-5678")
-        with col2:
-            if st.button("🏠\n\n처음으로", type="primary", use_container_width=True):
-                reset_session()
-                st.rerun()
 
-# ===== 앱 실행 =====
-if __name__ == "__main__":
-    main()
+# =========================================================
+# 장바구니(영수증) 표시
+# =========================================================
+if len(st.session_state.cart) > 0:
+    st.markdown('<div class="receipt"><h3>장바구니</h3>', unsafe_allow_html=True)
+
+    c = st.session_state.cart
+    idx = 0
+    while idx < len(c):
+        it = c[idx]
+        left = f"{it.get('brand','')} {it.get('type','')} x{it.get('qty',1)}"
+        opt = it.get("opt", "없음")
+        if opt == "콜라 추가":
+            left = left + " +콜라"
+        right = f"{int(it.get('item_total',0)):,}원"
+        st.markdown(f'<div class="row"><div>{left}</div><div>{right}</div></div>', unsafe_allow_html=True)
+        idx += 1
+
+    addr = st.session_state.slots.get("addr", "")
+    total = cart_total(st.session_state.cart)
+    st.markdown(f'<div class="row" style="opacity:0.85;"><div>주소</div><div>{addr}</div></div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="total">합계 {total:,}원</div></div>', unsafe_allow_html=True)
+
+
+# =========================================================
+# 음성 컴포넌트 실행 (단계별 튜닝)
+# =========================================================
+if st.session_state.pending_tts:
+    listen_after = st.session_state.step != "DONE"
+
+    silence_ms = 2500
+    tts_rate = 0.92
+    listen_delay_ms = 520
+
+    # 주소 단계: 더 천천히 + 더 여유
+    if st.session_state.step in ["ASK_ADDRESS", "CONFIRM_ADDRESS"]:
+        silence_ms = 6500
+        tts_rate = 0.82
+        listen_delay_ms = 900
+
+    voice_component(
+        tts_text=st.session_state.pending_tts,
+        listen_after=listen_after,
+        nonce=st.session_state.component_key,
+        silence_ms=silence_ms,
+        tts_rate=tts_rate,
+        listen_delay_ms=listen_delay_ms,
+    )
+    st.session_state.pending_tts = None
+
+
+# =========================================================
+# 완료 화면
+# =========================================================
+if st.session_state.step == "DONE":
+    st.success("주문이 완료되었습니다!")
+    if st.button("새 주문하기", use_container_width=True):
+        hard_reset_state()
+        st.rerun()
+    st.stop()
+
+
+# =========================================================
+# 하단 안내 + 텍스트 입력(백업)
+# =========================================================
+st.markdown('<div class="note">목소리가 잘 안 들리면, 아래 입력칸에 글자로 적어주세요.</div>', unsafe_allow_html=True)
+
+with st.form("voice_form", clear_on_submit=True):
+    user_input = st.text_input(
+        "입력",
+        placeholder='예: "인천 미추홀구", "치킨", "bbq", "후라이드", "열두 개", "추가", "주문"',
+        label_visibility="collapsed",
+    )
+    submit = st.form_submit_button("전송", use_container_width=True)
+
+if submit and user_input:
+    st.session_state.messages.append({"role": "user", "content": user_input})
+
+    resp = get_next_response(user_input)
+
+    if resp == "__REPEAT__":
+        last_ai = st.session_state.last_ai or ""
+        if last_ai:
+            st.session_state.pending_tts = last_ai
+            st.session_state.component_key += 1
+        st.rerun()
+
+    st.session_state.messages.append({"role": "assistant", "content": resp})
+    say_and_store(resp)
+    st.session_state.component_key += 1
+    st.rerun()
